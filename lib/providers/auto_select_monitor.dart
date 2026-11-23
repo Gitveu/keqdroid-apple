@@ -503,7 +503,7 @@ class _AutoSelectMonitor {
         !(await _quiet()) &&
         AutoSelectWatchdog.trafficStalled(
           _silence.silent,
-          desktop: !_isAndroid,
+          desktop: !_isAndroid && !Platform.isIOS,
         );
     final failed =
         AutoSelectWatchdog.dialFailuresSuggestDeadServer(newFailures) &&
@@ -532,7 +532,7 @@ class _AutoSelectMonitor {
   Future<({int sent, int received})?> _second() async {
     final engine = ref.read(vpnEngineProvider);
     final ({int down, int up})? counters;
-    if (_isAndroid) {
+    if (_isAndroid || Platform.isIOS) {
       final now = await engine.getCurrentState();
       if (now.totalDownload == null && now.totalUpload == null) {
         return (sent: now.uploadSpeed ?? 0, received: now.downloadSpeed ?? 0);
@@ -1043,7 +1043,7 @@ class _AutoSelectMonitor {
   Future<int?> _totalBytes() async {
     final engine = ref.read(vpnEngineProvider);
     try {
-      if (_isAndroid) {
+      if (_isAndroid || Platform.isIOS) {
         final now = await engine.getCurrentState();
         final down = now.totalDownload;
         final up = now.totalUpload;

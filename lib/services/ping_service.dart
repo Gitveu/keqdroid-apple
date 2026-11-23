@@ -319,6 +319,15 @@ class PingService {
         pingType: PingType.icmp,
       );
     }
+    if (Platform.isIOS) {
+      return PingResult(
+        serverId: server.id,
+        serverName: server.displayName,
+        success: false,
+        error: 'ICMP ping is not supported on iOS',
+        pingType: PingType.icmp,
+      );
+    }
     final targetAddr = await _resolvePingTargetAddress(
       host,
       resolvedServerIp: resolvedServerIp,
@@ -870,6 +879,7 @@ class PingService {
   static bool get multiPingSupported =>
       debugMultiPingSupported ??
       (Platform.isAndroid ||
+          Platform.isIOS ||
           Platform.isWindows ||
           Platform.isLinux ||
           Platform.isMacOS);
@@ -1427,7 +1437,7 @@ class PingService {
           settings,
           socksPort: socksPort,
           resolvedServerIp: resolvedServerIp,
-          httpInbound: !Platform.isAndroid,
+          httpInbound: !Platform.isAndroid && !Platform.isIOS,
           outboundInterface: outboundInterface,
         )
       : ConfigGeneratorV2.generatePingConfig(
@@ -1435,7 +1445,7 @@ class PingService {
           settings,
           socksPort: socksPort,
           resolvedServerIp: resolvedServerIp,
-          httpInbound: !Platform.isAndroid,
+          httpInbound: !Platform.isAndroid && !Platform.isIOS,
           outboundInterface: outboundInterface,
           customOutboundTag: customOutboundTag,
         );

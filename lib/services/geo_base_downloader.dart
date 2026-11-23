@@ -22,7 +22,7 @@ class GeoBaseDownloader {
 
   static bool isFullBase(GeoAssetIndex index) => index.hasFullGeoip;
 
-  static bool get isSupported => Platform.isAndroid;
+  static bool get isSupported => Platform.isAndroid || Platform.isIOS;
 
   @visibleForTesting
   static Dio buildDio({bool viaLocalProxy = false, int httpPort = 2081}) {

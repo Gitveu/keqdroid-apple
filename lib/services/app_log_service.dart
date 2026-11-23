@@ -29,7 +29,7 @@ class AppLogService {
 
   static List<AppLogSource> get sources => [
     AppLogSource.app,
-    if (Platform.isAndroid) AppLogSource.native,
+    if (Platform.isAndroid || Platform.isIOS) AppLogSource.native,
   ];
 
   static const _offThreadMinChars = 32 * 1024;

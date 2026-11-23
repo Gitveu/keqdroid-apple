@@ -220,7 +220,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
   // на ПК логин и пароль держит само приложение, сверять не с кем
   static bool get _syncsCredentials =>
-      debugSyncsCredentials ?? Platform.isAndroid;
+      debugSyncsCredentials ?? (Platform.isAndroid || Platform.isIOS);
 
   // Логин и пароль приложения и ядра расходились: свежий изолят пуст, а старт поверх живой сессии ядро
   // не перезапускает. Тогда всё приложение до перезапуска получало 407 от своего же прокси (Pixel 6a, 12.11.2026)
@@ -265,7 +265,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       api.clear();
       return;
     }
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid && !Platform.isIOS) return;
     if (s.status != VpnStatus.connected) return;
     if (api.isActive || _mihomoApiRestoreInFlight) return;
     _mihomoApiRestoreInFlight = true;
@@ -285,7 +285,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   }
 
   void _startAndroidPolling() {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid && !Platform.isIOS) return;
     _androidPollTimer?.cancel();
     _androidPollTimer = Timer.periodic(
       const Duration(milliseconds: 1500),
@@ -338,7 +338,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   }
 
   void _onAndroidResumed() {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid && !Platform.isIOS) return;
     _autoSelectInForeground = true;
     ref.read(vpnEngineProvider).refreshStateStream();
     unawaited(syncFromNative());
@@ -415,7 +415,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       _androidLifecycle = null;
     });
 
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       _androidLifecycle?.dispose();
       _androidLifecycle = AppLifecycleListener(
         onResume: _onAndroidResumed,
@@ -1011,7 +1011,9 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       isAndroid: isAndroid,
     );
 
-    if (!idleSnapshot && isAndroid && connectionMode != ConnectionMode.proxy) {
+    if (!idleSnapshot &&
+        (isAndroid || Platform.isIOS) &&
+        connectionMode != ConnectionMode.proxy) {
       final permitted = await engine.requestVpnPermission();
       if (!permitted) throw const VpnPermissionDeniedException();
     }
@@ -1208,10 +1210,10 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final MihomoTunOptions? mihomoTun;
     if (!mihomoPicked) {
       mihomoTun = null;
-    } else if (isAndroid && tunSession) {
+    } else if ((isAndroid || Platform.isIOS) && tunSession) {
       mihomoTun = MihomoTunOptions(
         fromFileDescriptor: true,
-        // на Android без root работает только gvisor
+        // на Android и iOS без root работает только gvisor
         stack: TunSettings.stackGvisor,
         autoRoute: false,
         ipv6: ipv6ViaVpn ? TunSettings.ipv6Vpn : null,
@@ -1323,7 +1325,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       );
     }
 
-    final appProcessName = isAndroid
+    final isMobile = isAndroid || Platform.isIOS;
+    final appProcessName = isMobile
         ? ''
         : p.basename(Platform.resolvedExecutable);
     final generated = await OffUiIsolate.run(_generateSessionConfigsSync, (
@@ -1348,8 +1351,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       clashGeoIndex: clashGeoIndex,
       customGeoIndex: customGeoIndex,
       nativeTunInbound:
-          isAndroid && connectionMode == ConnectionMode.tun && !mihomoPicked,
-      nativeTunIpv6: isAndroid && ipv6ViaVpn,
+          isMobile && connectionMode == ConnectionMode.tun && !mihomoPicked,
+      nativeTunIpv6: isMobile && ipv6ViaVpn,
       desktopTun: xrayDesktopTun
           ? DesktopTunOptions(
               windows: host.isWindows,
