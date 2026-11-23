@@ -72,3 +72,6 @@ secrets/
 /assets/bin/macos/geoip.dat
 /assets/bin/macos/geosite.dat
 /assets/bin/macos/*/cores.sha256
+
+# Built iOS core XCFramework (generated locally by tool/build_ios_core.sh).
+/ios/Frameworks/KeqCore.xcframework/
