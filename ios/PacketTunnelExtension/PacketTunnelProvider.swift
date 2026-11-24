@@ -14,6 +14,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   private var activeConfigPath: String = ""
   private var activeLogLevel: String = "warning"
   private var activeTunFd: Int32 = -1
+  private var activeUtunName: String?
+  private let utunCounter = TunnelTrafficCounter()
 
   override func startTunnel(
     options: [String: NSObject]?,
@@ -92,6 +94,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       self.activeConfigPath = configURL.path
       self.activeLogLevel = logLevel
       self.activeTunFd = tunFd
+      self.activeUtunName = self.utunInterfaceName(for: tunFd)
+      self.utunCounter.reset()
+      _ = self.utunCounter.sample(interfaceName: self.activeUtunName)
 
       if let startErr = self.launchCore(engine: engine, configPath: configURL.path, logLevel: logLevel, tunFd: tunFd) {
         completionHandler(startErr)
@@ -155,6 +160,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     pathObserver = nil
     KeqCoreStop()
     activeTunFd = -1
+    activeUtunName = nil
+    utunCounter.reset()
     completionHandler()
   }
 
@@ -171,10 +178,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
       switch cmd {
       case "stats":
-        var rx: Int64 = 0
-        var tx: Int64 = 0
+        var coreRx: Int64 = 0
+        var coreTx: Int64 = 0
         var dialFailures: Int64 = 0
-        KeqCoreGetStats(&rx, &tx, &dialFailures)
+        KeqCoreGetStats(&coreRx, &coreTx, &dialFailures)
+        let utun = utunCounter.sample(interfaceName: activeUtunName)
+        let rx = max(coreRx, utun?.rx ?? 0)
+        let tx = max(coreTx, utun?.tx ?? 0)
         let running = KeqCoreIsRunning() != 0
         let reply: [String: Any] = [
           "rx": rx,
@@ -327,6 +337,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     dns.matchDomains = [""]
     settings.dnsSettings = dns
     return settings
+  }
+
+  private func utunInterfaceName(for fd: Int32) -> String? {
+    var buf = [CChar](repeating: 0, count: Int(IFNAMSIZ))
+    var len = socklen_t(buf.count)
+    guard getsockopt(fd, kSysprotoControl, kUtunOptIfname, &buf, &len) == 0 else {
+      return nil
+    }
+    let name = String(cString: buf)
+    return name.hasPrefix("utun") ? name : nil
   }
 
   private func findTunFileDescriptor() -> Int32? {

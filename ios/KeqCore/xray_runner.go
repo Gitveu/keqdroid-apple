@@ -56,9 +56,7 @@ func ensureXrayStatsEnabled(raw []byte) []byte {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return raw
 	}
-	if _, ok := doc["stats"]; !ok {
-		doc["stats"] = map[string]any{}
-	}
+	doc["stats"] = map[string]any{}
 	policy, _ := doc["policy"].(map[string]any)
 	if policy == nil {
 		policy = map[string]any{}
@@ -71,6 +69,8 @@ func ensureXrayStatsEnabled(raw []byte) []byte {
 	}
 	sys["statsInboundUplink"] = true
 	sys["statsInboundDownlink"] = true
+	sys["statsOutboundUplink"] = true
+	sys["statsOutboundDownlink"] = true
 
 	// Raise runtime error log to info so dial failures and access logs reach
 	// xrayLogBridge, while user display threshold is enforced in coreLogWriter.
@@ -143,18 +143,27 @@ func readXrayStats(instance *core.Instance) (rx int64, tx int64) {
 	if !ok || mgr == nil {
 		return 0, 0
 	}
+	var inRx, inTx, outRx, outTx int64
 	mgr.VisitCounters(func(name string, c stats.Counter) bool {
-		if !strings.HasPrefix(name, "inbound>>>") {
-			return true
-		}
-		if strings.HasSuffix(name, ">>>traffic>>>downlink") {
-			rx += c.Value()
-		} else if strings.HasSuffix(name, ">>>traffic>>>uplink") {
-			tx += c.Value()
+		if strings.HasPrefix(name, "inbound>>>") {
+			if strings.HasSuffix(name, ">>>traffic>>>downlink") {
+				inRx += c.Value()
+			} else if strings.HasSuffix(name, ">>>traffic>>>uplink") {
+				inTx += c.Value()
+			}
+		} else if strings.HasPrefix(name, "outbound>>>") {
+			if strings.HasSuffix(name, ">>>traffic>>>downlink") {
+				outRx += c.Value()
+			} else if strings.HasSuffix(name, ">>>traffic>>>uplink") {
+				outTx += c.Value()
+			}
 		}
 		return true
 	})
-	return rx, tx
+	if inRx > 0 || inTx > 0 {
+		return inRx, inTx
+	}
+	return outRx, outTx
 }
 
 func probeSocksHTTP(socksPort int, testURL string, timeout time.Duration) int64 {

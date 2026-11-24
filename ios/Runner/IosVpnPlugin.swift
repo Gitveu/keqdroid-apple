@@ -31,6 +31,9 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   private var lastPathSatisfied: Bool = true
   private var lastErrorMessage: String?
   private var geoSyncInFlight: Bool = false
+  private var statsQueryInFlight: Bool = false
+  private var loggedStatsIpcFailure: Bool = false
+  private let localUtunCounter = TunnelTrafficCounter()
 
   init(registrar: FlutterPluginRegistrar) {
     self.registrar = registrar
@@ -130,12 +133,25 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       reloadMihomoConfig(config: config, serverName: args["serverName"] as? String, result: result)
 
     case "getStatus":
-      queryExtensionStatsIfConnected { [weak self] in
+      let respond = { [weak self] in
         guard let self = self else {
           result(["status": "DISCONNECTED"])
           return
         }
-        result(self.buildStatusMap())
+        self.queryExtensionStatsIfConnected { [weak self] in
+          guard let self = self else {
+            result(["status": "DISCONNECTED"])
+            return
+          }
+          result(self.buildStatusMap())
+        }
+      }
+      if activeManager == nil {
+        reloadActiveManager { _ in
+          DispatchQueue.main.async { respond() }
+        }
+      } else {
+        respond()
       }
 
     case "getXrayLogs":
@@ -326,18 +342,24 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     lastDownloadSpeed = 0
     lastUploadSpeed = 0
     lastDialFailures = 0
-    lastStatsTimestamp = Date().timeIntervalSince1970
+    lastStatsTimestamp = 0
     lastErrorMessage = nil
+    loggedStatsIpcFailure = false
+    localUtunCounter.reset()
 
     loadOrCreateManager { [weak self] manager, error in
       guard let self = self else { return }
       if let error = error {
-        result(FlutterError(code: "VPN_LOAD_FAILED", message: error.localizedDescription, details: nil))
+        DispatchQueue.main.async {
+          result(FlutterError(code: "VPN_LOAD_FAILED", message: error.localizedDescription, details: nil))
+        }
         return
       }
       guard let manager = manager,
             let proto = manager.protocolConfiguration as? NETunnelProviderProtocol else {
-        result(FlutterError(code: "VPN_CONFIG_INVALID", message: "Invalid VPN protocol configuration", details: nil))
+        DispatchQueue.main.async {
+          result(FlutterError(code: "VPN_CONFIG_INVALID", message: "Invalid VPN protocol configuration", details: nil))
+        }
         return
       }
 
@@ -353,24 +375,28 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
       manager.saveToPreferences { saveError in
         if let saveError = saveError {
-          self.lastErrorMessage = saveError.localizedDescription
-          result(FlutterError(code: "VPN_SAVE_FAILED", message: saveError.localizedDescription, details: nil))
+          DispatchQueue.main.async {
+            self.lastErrorMessage = saveError.localizedDescription
+            result(FlutterError(code: "VPN_SAVE_FAILED", message: saveError.localizedDescription, details: nil))
+          }
           return
         }
         manager.loadFromPreferences { loadError in
-          if let loadError = loadError {
-            self.lastErrorMessage = loadError.localizedDescription
-            result(FlutterError(code: "VPN_RELOAD_FAILED", message: loadError.localizedDescription, details: nil))
-            return
-          }
-          do {
-            try manager.connection.startVPNTunnel()
-            self.startStatsTimer()
-            self.emitCurrentStatus()
-            result(nil)
-          } catch {
-            self.lastErrorMessage = error.localizedDescription
-            result(FlutterError(code: "VPN_START_FAILED", message: error.localizedDescription, details: nil))
+          DispatchQueue.main.async {
+            if let loadError = loadError {
+              self.lastErrorMessage = loadError.localizedDescription
+              result(FlutterError(code: "VPN_RELOAD_FAILED", message: loadError.localizedDescription, details: nil))
+              return
+            }
+            do {
+              try manager.connection.startVPNTunnel()
+              self.startStatsTimer()
+              self.emitCurrentStatus()
+              result(nil)
+            } catch {
+              self.lastErrorMessage = error.localizedDescription
+              result(FlutterError(code: "VPN_START_FAILED", message: error.localizedDescription, details: nil))
+            }
           }
         }
       }
@@ -379,13 +405,20 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
   private func stopVpn(result: @escaping FlutterResult) {
     activeManager?.connection.stopVPNTunnel()
+    resetStatsState()
+    emitCurrentStatus()
+    result(nil)
+  }
+
+  private func resetStatsState() {
     lastDownloadSpeed = 0
     lastUploadSpeed = 0
     lastRxBytes = 0
     lastTxBytes = 0
     lastDialFailures = 0
-    emitCurrentStatus()
-    result(nil)
+    lastStatsTimestamp = 0
+    loggedStatsIpcFailure = false
+    localUtunCounter.reset()
   }
 
   private func reloadMihomoConfig(config: String, serverName: String?, result: @escaping FlutterResult) {
@@ -439,65 +472,126 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
          conn !== active {
         return
       }
-      self.emitCurrentStatus()
-      if self.activeManager?.connection.status == .connected {
+      let status = self.activeManager?.connection.status ?? .disconnected
+      if status == .disconnected || status == .invalid {
+        self.resetStatsState()
+        self.emitCurrentStatus()
+      } else if status == .connected {
+        self.startStatsTimer()
+        self.queryExtensionStatsIfConnected { [weak self] in
+          self?.emitCurrentStatus()
+        }
         self.syncGeoToExtensionIfNeeded(restartAfter: true, completion: nil)
+      } else {
+        self.emitCurrentStatus()
       }
     }
   }
 
   private func startStatsTimer() {
-    statsTimer?.invalidate()
-    statsTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-      guard let self = self, self.eventSink != nil else { return }
-      self.queryExtensionStatsIfConnected { [weak self] in
-        self?.emitCurrentStatus()
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.statsTimer?.invalidate()
+      let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+        guard let self = self, self.eventSink != nil else { return }
+        self.queryExtensionStatsIfConnected { [weak self] in
+          self?.emitCurrentStatus()
+        }
       }
+      RunLoop.main.add(timer, forMode: .common)
+      self.statsTimer = timer
+    }
+  }
+
+  private func applyTrafficSample(ipcRx: Int64?, ipcTx: Int64?) {
+    let local = localUtunCounter.sample()
+    let sampleRx = max(ipcRx ?? 0, local?.rx ?? 0)
+    let sampleTx = max(ipcTx ?? 0, local?.tx ?? 0)
+    let rx = max(lastRxBytes, sampleRx)
+    let tx = max(lastTxBytes, sampleTx)
+
+    let now = Date().timeIntervalSince1970
+    if lastStatsTimestamp <= 0 {
+      lastRxBytes = rx
+      lastTxBytes = tx
+      lastStatsTimestamp = now
+      return
+    }
+    let dt = now - lastStatsTimestamp
+    if dt >= 0.4 {
+      let drx = max(0, rx - lastRxBytes)
+      let dtx = max(0, tx - lastTxBytes)
+      lastDownloadSpeed = Int64(Double(drx) / dt)
+      lastUploadSpeed = Int64(Double(dtx) / dt)
+      lastRxBytes = rx
+      lastTxBytes = tx
+      lastStatsTimestamp = now
+    } else if rx > lastRxBytes || tx > lastTxBytes {
+      lastRxBytes = rx
+      lastTxBytes = tx
     }
   }
 
   private func queryExtensionStatsIfConnected(completion: @escaping () -> Void) {
+    let finishOnMain = {
+      if Thread.isMainThread {
+        completion()
+      } else {
+        DispatchQueue.main.async { completion() }
+      }
+    }
     guard let session = activeManager?.connection as? NETunnelProviderSession,
           session.status == .connected else {
       lastDownloadSpeed = 0
       lastUploadSpeed = 0
-      completion()
+      finishOnMain()
+      return
+    }
+    // Always sample the utun interface locally as well so stats stay live even
+    // if an IPC round-trip is still in flight or unavailable.
+    applyTrafficSample(ipcRx: nil, ipcTx: nil)
+
+    if statsQueryInFlight {
+      finishOnMain()
       return
     }
     guard let data = try? JSONSerialization.data(withJSONObject: ["cmd": "stats"]) else {
-      completion()
+      finishOnMain()
       return
     }
+    statsQueryInFlight = true
     do {
       try session.sendProviderMessage(data) { [weak self] reply in
         DispatchQueue.main.async {
-          defer { completion() }
-          guard let self = self,
-                let reply = reply,
-                let json = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] else {
+          guard let self = self else {
+            completion()
             return
           }
-          let rx = (json["rx"] as? NSNumber)?.int64Value ?? self.lastRxBytes
-          let tx = (json["tx"] as? NSNumber)?.int64Value ?? self.lastTxBytes
+          self.statsQueryInFlight = false
+          defer { completion() }
+          guard let reply = reply,
+                let json = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] else {
+            if !self.loggedStatsIpcFailure {
+              self.loggedStatsIpcFailure = true
+              SharedContainer.appendNativeLog("App: stats IPC returned empty reply; using utun fallback")
+            }
+            return
+          }
+          let rx = (json["rx"] as? NSNumber)?.int64Value
+          let tx = (json["tx"] as? NSNumber)?.int64Value
           self.lastDialFailures = (json["dialFailures"] as? NSNumber)?.int64Value ?? self.lastDialFailures
           self.lastNetworkChanges = (json["networkChanges"] as? NSNumber)?.intValue ?? self.lastNetworkChanges
           self.lastPathSatisfied = (json["pathSatisfied"] as? Bool) ?? true
-
-          let now = Date().timeIntervalSince1970
-          let dt = now - self.lastStatsTimestamp
-          if dt > 0.1 && self.lastStatsTimestamp > 0 {
-            let drx = max(0, rx - self.lastRxBytes)
-            let dtx = max(0, tx - self.lastTxBytes)
-            self.lastDownloadSpeed = Int64(Double(drx) / dt)
-            self.lastUploadSpeed = Int64(Double(dtx) / dt)
-          }
-          self.lastRxBytes = rx
-          self.lastTxBytes = tx
-          self.lastStatsTimestamp = now
+          self.applyTrafficSample(ipcRx: rx, ipcTx: tx)
         }
       }
     } catch {
-      completion()
+      statsQueryInFlight = false
+      if !loggedStatsIpcFailure {
+        loggedStatsIpcFailure = true
+        SharedContainer.appendNativeLog("App: stats IPC error: \(error)")
+      }
+      finishOnMain()
     }
   }
 
@@ -538,8 +632,15 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   }
 
   private func emitCurrentStatus() {
-    guard let sink = eventSink else { return }
-    sink(buildStatusMap())
+    let send = { [weak self] in
+      guard let self = self, let sink = self.eventSink else { return }
+      sink(self.buildStatusMap())
+    }
+    if Thread.isMainThread {
+      send()
+    } else {
+      DispatchQueue.main.async(execute: send)
+    }
   }
 
   // MARK: - In-Process URL Tests (via KeqCore)

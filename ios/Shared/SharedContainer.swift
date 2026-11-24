@@ -1,6 +1,8 @@
+import Darwin
 import Foundation
 
 enum SharedContainer {
+  static let tunnelIPv4Address = "172.19.0.1"
   static let defaultAppGroup = "group.com.keqdroid.keqdroid"
   static let tunnelExtensionSuffix = ".PacketTunnel"
 
@@ -223,5 +225,94 @@ enum SharedContainer {
       return groups
     }
     return []
+  }
+}
+
+/// Tracks 64-bit cumulative rx/tx bytes on the active `utun` interface via
+/// `getifaddrs()` (`if_data.ifi_ibytes` / `ifi_obytes`), safely handling
+/// 32-bit wrap-around on Darwin.
+final class TunnelTrafficCounter {
+  private var trackedName: String?
+  private var prevRawRx: UInt32 = 0
+  private var prevRawTx: UInt32 = 0
+  private var totalRx: Int64 = 0
+  private var totalTx: Int64 = 0
+
+  func reset() {
+    trackedName = nil
+    prevRawRx = 0
+    prevRawTx = 0
+    totalRx = 0
+    totalTx = 0
+  }
+
+  /// Samples the utun interface either by explicit `interfaceName` or by
+  /// matching our tunnel IPv4 address (`172.19.0.1`).
+  /// On Darwin `utun`, `ifi_ibytes` is packets delivered into the OS (download)
+  /// and `ifi_obytes` is packets sent out of the OS into the tunnel (upload).
+  func sample(
+    interfaceName: String? = nil,
+    matchingIPv4: String = SharedContainer.tunnelIPv4Address
+  ) -> (rx: Int64, tx: Int64)? {
+    guard let raw = Self.readRawCounters(interfaceName: interfaceName, matchingIPv4: matchingIPv4) else {
+      return nil
+    }
+    if trackedName != raw.name {
+      trackedName = raw.name
+      prevRawRx = raw.rx
+      prevRawTx = raw.tx
+      // Fresh utun interfaces start at 0; preserve initial bytes already transferred.
+      totalRx = Int64(raw.rx)
+      totalTx = Int64(raw.tx)
+      return (totalRx, totalTx)
+    }
+    totalRx += Int64(raw.rx &- prevRawRx)
+    totalTx += Int64(raw.tx &- prevRawTx)
+    prevRawRx = raw.rx
+    prevRawTx = raw.tx
+    return (totalRx, totalTx)
+  }
+
+  private static func readRawCounters(
+    interfaceName: String?,
+    matchingIPv4: String
+  ) -> (name: String, rx: UInt32, tx: UInt32)? {
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+    defer { freeifaddrs(first) }
+
+    var resolvedName = interfaceName
+    var linkStats: [String: (UInt32, UInt32)] = [:]
+    var ptr: UnsafeMutablePointer<ifaddrs>? = first
+
+    while let cur = ptr {
+      let name = String(cString: cur.pointee.ifa_name)
+      if let addr = cur.pointee.ifa_addr {
+        if resolvedName == nil && addr.pointee.sa_family == UInt8(AF_INET) {
+          var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+          let rc = getnameinfo(
+            addr,
+            socklen_t(addr.pointee.sa_len),
+            &host,
+            socklen_t(host.count),
+            nil,
+            0,
+            NI_NUMERICHOST
+          )
+          if rc == 0 && String(cString: host) == matchingIPv4 {
+            resolvedName = name
+          }
+        } else if addr.pointee.sa_family == UInt8(AF_LINK), let data = cur.pointee.ifa_data {
+          let ifd = data.assumingMemoryBound(to: if_data.self).pointee
+          linkStats[name] = (ifd.ifi_ibytes, ifd.ifi_obytes)
+        }
+      }
+      ptr = cur.pointee.ifa_next
+    }
+
+    guard let target = resolvedName, let stats = linkStats[target] else {
+      return nil
+    }
+    return (target, stats.0, stats.1)
   }
 }
