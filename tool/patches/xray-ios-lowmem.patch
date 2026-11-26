@@ -1,0 +1,275 @@
+Bound XHTTP (splithttp) and TUN receive buffers on iOS so NetworkExtension
+stays within Apple's 50 MB Jetsam memory ceiling.
+
+Default golang.org/x/net/http2 advertises a 4 MiB per-stream and 1 GiB
+per-connection flow-control window (with 1 MiB frames), default splithttp
+packet-up buffers up to 1 MB per POST, and proxy/tun uses a 256 KiB TCP
+window per flow. Under concurrent XHTTP streams on iOS, in-flight receive
+and upload buffers routinely push PacketTunnelExtension past 50 MB and
+trigger a Jetsam kill.
+
+On GOOS == "ios" only:
+- Cap HTTP/2 receive buffers via http.HTTP2Config (1.5 MiB per connection,
+  256 KiB per stream, 16 KiB max read frame) and cap default QUIC/H3 windows.
+- Cap splithttp packet-up scMaxEachPostBytes (128 KiB default, 256 KiB max)
+  and scMaxBufferedPosts (8).
+- Reduce proxy/tun tcpWindow to 64 KiB (tcpLargeWindow 256 KiB, tcpHeld 256).
+- Close idle HTTP/2 and HTTP/1.1 transports in DefaultDialerClient.Close and
+  expose splithttp.ResetDialerPool() so stopped/restarted sessions do not
+  retain cached XmuxManager pools in globalDialerMap.
+
+Behavior on non-iOS platforms is unchanged.
+
+diff --git a/proxy/tun/tcp_lightweight.go b/proxy/tun/tcp_lightweight.go
+index efef58b..14464df 100644
+--- a/proxy/tun/tcp_lightweight.go
++++ b/proxy/tun/tcp_lightweight.go
+@@ -25,18 +25,8 @@ const (
+ )
+ 
+ const (
+-	// tcpWindow is what a connection takes from the system before its reader has to take it,
+-	// and the most that it sends to the system before that is acknowledged. More than that, for several
+-	// connections at once, is more packets than the queue of a tun holds (500 on Linux)
+-	tcpWindow = 256 << 10
+-	// tcpLargeWindow is the same for a tun that takes and gives segments that are larger than its MTU: those are
+-	// few, and a way with a longer round trip, as a router has to what is behind it, is not held back by it
+-	tcpLargeWindow = 1 << 20
+-	// tcpWindowShift makes them fit the 16 bits of a window
++	// tcpWindowShift makes tcpWindow/tcpLargeWindow fit the 16 bits of a window
+ 	tcpWindowShift = 5
+-	// tcpHeld is how many segments wait for one that was lost before them,
+-	// and of how many parts what the system says it has is known
+-	tcpHeld = 1024
+ 	// tcpSmallest is the smallest mss that the system is believed, the one of Linux
+ 	tcpSmallest = 48
+ 	// tcpStamps is what the times of both sides take of the options of every segment that carries them (RFC 7323)
+diff --git a/proxy/tun/tcp_window_default.go b/proxy/tun/tcp_window_default.go
+new file mode 100644
+index 0000000..9f93874
+--- /dev/null
++++ b/proxy/tun/tcp_window_default.go
+@@ -0,0 +1,16 @@
++//go:build !ios
++
++package tun
++
++const (
++	// tcpWindow is what a connection takes from the system before its reader has to take it,
++	// and the most that it sends to the system before that is acknowledged. More than that, for several
++	// connections at once, is more packets than the queue of a tun holds (500 on Linux)
++	tcpWindow = 256 << 10
++	// tcpLargeWindow is the same for a tun that takes and gives segments that are larger than its MTU: those are
++	// few, and a way with a longer round trip, as a router has to what is behind it, is not held back by it
++	tcpLargeWindow = 1 << 20
++	// tcpHeld is how many segments wait for one that was lost before them,
++	// and of how many parts what the system says it has is known
++	tcpHeld = 1024
++)
+diff --git a/proxy/tun/tcp_window_ios.go b/proxy/tun/tcp_window_ios.go
+new file mode 100644
+index 0000000..eb6df33
+--- /dev/null
++++ b/proxy/tun/tcp_window_ios.go
+@@ -0,0 +1,12 @@
++//go:build ios
++
++package tun
++
++const (
++	// Stay within iOS NetworkExtension's 50 MB Jetsam ceiling under many
++	// concurrent TCP flows: the local utun hop has sub-millisecond RTT, so
++	// 64 KiB per flow still saturates mobile links while cutting buffer RAM 4x.
++	tcpWindow      = 64 << 10
++	tcpLargeWindow = 256 << 10
++	tcpHeld        = 256
++)
+diff --git a/transport/internet/splithttp/client.go b/transport/internet/splithttp/client.go
+index a2b5f75..d887618 100644
+--- a/transport/internet/splithttp/client.go
++++ b/transport/internet/splithttp/client.go
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/common/signal/done"
++	"golang.org/x/net/http2"
+ )
+ 
+ // interface to abstract between use of browser dialer, vs net/http
+@@ -178,11 +179,15 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
+ 	return nil
+ }
+ 
+-// HTTP/1.1 and HTTP/2 will close itself, we only handle HTTP/3 here
+ func (c *DefaultDialerClient) Close() error {
+ 	transport := c.client.Transport
+-	if h3Transport, ok := transport.(*http3.Transport); ok {
+-		h3Transport.Close()
++	switch tr := transport.(type) {
++	case *http3.Transport:
++		tr.Close()
++	case *http2.Transport:
++		tr.CloseIdleConnections()
++	case *http.Transport:
++		tr.CloseIdleConnections()
+ 	}
+ 	return nil
+ }
+diff --git a/transport/internet/splithttp/config.go b/transport/internet/splithttp/config.go
+index e06281b..4a08e50 100644
+--- a/transport/internet/splithttp/config.go
++++ b/transport/internet/splithttp/config.go
+@@ -7,6 +7,7 @@ import (
+ 	"io"
+ 	"math/rand/v2"
+ 	"net/http"
++	"runtime"
+ 	"strings"
+ 
+ 	"github.com/xtls/xray-core/common"
+@@ -139,12 +140,28 @@ func (c *Config) GetNormalizedUplinkHTTPMethod() string {
+ 
+ func (c *Config) GetNormalizedScMaxEachPostBytes() *RangeConfig {
+ 	if c.ScMaxEachPostBytes == nil || c.ScMaxEachPostBytes.To == 0 {
++		if runtime.GOOS == "ios" {
++			return &RangeConfig{
++				From: 128 << 10,
++				To:   128 << 10,
++			}
++		}
+ 		return &RangeConfig{
+ 			From: 1000000,
+ 			To:   1000000,
+ 		}
+ 	}
+ 
++	if runtime.GOOS == "ios" {
++		const maxIOSPostBytes = 256 << 10
++		from := min(c.ScMaxEachPostBytes.From, maxIOSPostBytes)
++		to := min(c.ScMaxEachPostBytes.To, maxIOSPostBytes)
++		if from > to {
++			from = to
++		}
++		return &RangeConfig{From: from, To: to}
++	}
++
+ 	return c.ScMaxEachPostBytes
+ }
+ 
+@@ -161,9 +178,16 @@ func (c *Config) GetNormalizedScMinPostsIntervalMs() *RangeConfig {
+ 
+ func (c *Config) GetNormalizedScMaxBufferedPosts() int {
+ 	if c.ScMaxBufferedPosts == 0 {
++		if runtime.GOOS == "ios" {
++			return 8
++		}
+ 		return 30
+ 	}
+ 
++	if runtime.GOOS == "ios" && c.ScMaxBufferedPosts > 8 {
++		return 8
++	}
++
+ 	return int(c.ScMaxBufferedPosts)
+ }
+ 
+diff --git a/transport/internet/splithttp/dialer.go b/transport/internet/splithttp/dialer.go
+index b52f5a7..e203c07 100644
+--- a/transport/internet/splithttp/dialer.go
++++ b/transport/internet/splithttp/dialer.go
+@@ -44,6 +44,30 @@ var (
+ 	globalDialerAccess sync.Mutex
+ )
+ 
++// ResetDialerPool closes cached XHTTP transports and clears globalDialerMap so
++// stopped or restarted sessions do not retain idle HTTP/2 or QUIC connections
++// and receive buffers in memory.
++func ResetDialerPool() {
++	globalDialerAccess.Lock()
++	old := globalDialerMap
++	globalDialerMap = nil
++	globalDialerAccess.Unlock()
++
++	for _, mgr := range old {
++		if mgr == nil {
++			continue
++		}
++		for _, cli := range mgr.xmuxClients {
++			if cli == nil {
++				continue
++			}
++			cli.NotUsed.Store(true)
++			common.Close(cli.XmuxConn)
++		}
++		mgr.xmuxClients = nil
++	}
++}
++
+ func getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient) {
+ 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
+ 
+@@ -187,6 +211,20 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
+ 			// https://github.com/quic-go/quic-go/blob/b8ea5c798155950fb5bbfdd06cad1939c9355878/http3/client.go#L36-L39
+ 			quicConfig.MaxIncomingStreams = -1
+ 		}
++		if runtime.GOOS == "ios" {
++			if quicConfig.InitialStreamReceiveWindow == 0 || quicConfig.InitialStreamReceiveWindow > 128<<10 {
++				quicConfig.InitialStreamReceiveWindow = 128 << 10
++			}
++			if quicConfig.MaxStreamReceiveWindow == 0 || quicConfig.MaxStreamReceiveWindow > 512<<10 {
++				quicConfig.MaxStreamReceiveWindow = 512 << 10
++			}
++			if quicConfig.InitialConnectionReceiveWindow == 0 || quicConfig.InitialConnectionReceiveWindow > 256<<10 {
++				quicConfig.InitialConnectionReceiveWindow = 256 << 10
++			}
++			if quicConfig.MaxConnectionReceiveWindow == 0 || quicConfig.MaxConnectionReceiveWindow > 1536<<10 {
++				quicConfig.MaxConnectionReceiveWindow = 1536 << 10
++			}
++		}
+ 
+ 		transport = &http3.Transport{
+ 			QUICConfig:      quicConfig,
+@@ -251,12 +289,37 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
+ 		if keepAlivePeriod < 0 {
+ 			keepAlivePeriod = 0
+ 		}
+-		transport = &http2.Transport{
+-			DialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
+-				return dialContext(ctxInner)
+-			},
+-			IdleConnTimeout: net.ConnIdleTimeout,
+-			ReadIdleTimeout: keepAlivePeriod,
++		if runtime.GOOS == "ios" {
++			// Default golang.org/x/net/http2 allocates up to 4 MiB receive flow
++			// window per stream (1 GiB per conn) and 1 MiB frames, which quickly
++			// exceeds iOS NetworkExtension's 50 MB Jetsam limit under XHTTP.
++			t1 := &http.Transport{
++				IdleConnTimeout: net.ConnIdleTimeout,
++				HTTP2: &http.HTTP2Config{
++					MaxReceiveBufferPerConnection: 1536 << 10,
++					MaxReceiveBufferPerStream:     256 << 10,
++					MaxReadFrameSize:              16 << 10,
++					SendPingTimeout:               keepAlivePeriod,
++				},
++			}
++			if h2t, err := http2.ConfigureTransports(t1); err == nil {
++				h2t.ConnPool = nil
++				h2t.DialTLSContext = func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
++					return dialContext(ctxInner)
++				}
++				h2t.IdleConnTimeout = net.ConnIdleTimeout
++				h2t.ReadIdleTimeout = keepAlivePeriod
++				transport = h2t
++			}
++		}
++		if transport == nil {
++			transport = &http2.Transport{
++				DialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
++					return dialContext(ctxInner)
++				},
++				IdleConnTimeout: net.ConnIdleTimeout,
++				ReadIdleTimeout: keepAlivePeriod,
++			}
+ 		}
+ 	} else {
+ 		httpDialContext := func(ctxInner context.Context, network string, addr string) (net.Conn, error) {

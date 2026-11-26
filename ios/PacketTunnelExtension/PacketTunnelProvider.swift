@@ -7,6 +7,7 @@ private let kUtunOptIfname: Int32 = 2
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
   private var pathObserver: NSKeyValueObservation?
+  private var memoryPressureSource: DispatchSourceMemoryPressure?
   private var lastPathStatus: NWPathStatus = .invalid
   private var networkChangesCount: Int = 0
 
@@ -21,8 +22,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     options: [String: NSObject]?,
     completionHandler: @escaping (Error?) -> Void
   ) {
-    // Stay safely inside iOS 15+ NetworkExtension's 50 MB Jetsam memory ceiling.
-    KeqCoreInitMemory(36 * 1024 * 1024, 15)
+    // Stay safely inside iOS 15+ NetworkExtension's 50 MB Jetsam memory ceiling:
+    // native Mach/Swift/KeqCore framework overhead is ~13-16 MB, so cap the Go
+    // heap soft limit at 22 MB with aggressive GC (GOGC=10).
+    KeqCoreInitMemory(22 * 1024 * 1024, 10)
+    startMemoryPressureMonitor()
 
     // Ensure bundled geoip-lite.dat and geosite.dat exist in our sandbox even
     // when signed with a wildcard certificate that lacks an App Group.
@@ -158,6 +162,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     SharedContainer.appendNativeLog("PacketTunnel: stopping tunnel (reason=\(reason.rawValue))")
     pathObserver?.invalidate()
     pathObserver = nil
+    memoryPressureSource?.cancel()
+    memoryPressureSource = nil
     KeqCoreStop()
     activeTunFd = -1
     activeUtunName = nil
@@ -297,6 +303,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       try? fm.removeItem(at: partURL)
       return ["ok": false, "error": error.localizedDescription]
     }
+  }
+
+  private func startMemoryPressureMonitor() {
+    memoryPressureSource?.cancel()
+    let source = DispatchSource.makeMemoryPressureSource(
+      eventMask: [.warning, .critical],
+      queue: DispatchQueue.global(qos: .utility)
+    )
+    source.setEventHandler {
+      KeqCoreTrimMemory()
+    }
+    source.resume()
+    memoryPressureSource = source
   }
 
   private func startPathObserver() {

@@ -114,7 +114,7 @@ go 1.26
 require (
 	github.com/metacubex/mihomo $MIHOMO_VERSION
 	github.com/xtls/xray-core $XRAY_VERSION
-	golang.org/x/net v0.49.0
+	golang.org/x/net v0.62.0
 )
 
 replace (

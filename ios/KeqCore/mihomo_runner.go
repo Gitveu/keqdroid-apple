@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"sync"
 
 	"github.com/metacubex/mihomo/constant"
@@ -119,6 +121,8 @@ func (m *mihomoState) reload(configPath string, tunFd int) error {
 	}
 	hub.ApplyConfig(cfg)
 	resetMihomoConnections()
+	runtime.GC()
+	debug.FreeOSMemory()
 	return nil
 }
 

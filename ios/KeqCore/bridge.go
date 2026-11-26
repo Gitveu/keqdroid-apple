@@ -17,6 +17,7 @@ import (
 
 	"github.com/metacubex/mihomo/constant"
 	xcore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/transport/internet/splithttp"
 )
 
 var (
@@ -85,6 +86,10 @@ func KeqCoreStart(
 		return C.CString(fmt.Sprintf("unsupported engine: %s", engine))
 	}
 
+	// Reclaim startup allocations (geodata/config parsing) immediately so
+	// NetworkExtension enters steady state well below the 50 MB Jetsam ceiling.
+	runtime.GC()
+	debug.FreeOSMemory()
 	return nil
 }
 
@@ -93,6 +98,7 @@ func stopLocked() {
 		_ = xrayInst.Close()
 		xrayInst = nil
 	}
+	splithttp.ResetDialerPool()
 	if activeEngine == "mihomo" {
 		mihomoInst.stop()
 	}
@@ -139,10 +145,20 @@ func KeqCoreReloadMihomo(configPathC *C.char) *C.char {
 //export KeqCoreResetConnections
 func KeqCoreResetConnections() {
 	coreMu.Lock()
-	defer coreMu.Unlock()
-	if activeEngine == "mihomo" {
+	engine := activeEngine
+	coreMu.Unlock()
+	if engine == "mihomo" {
 		resetMihomoConnections()
+	} else if engine == "xray" {
+		splithttp.ResetDialerPool()
 	}
+	debug.FreeOSMemory()
+}
+
+//export KeqCoreTrimMemory
+func KeqCoreTrimMemory() {
+	runtime.GC()
+	debug.FreeOSMemory()
 }
 
 //export KeqCoreGetStats

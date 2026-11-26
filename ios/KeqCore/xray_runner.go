@@ -44,6 +44,9 @@ func (b *xrayLogBridge) Handle(msg xlog.Message) {
 		default:
 			sev = lvlInfo
 		}
+		if sev == lvlDebug && b.writer.threshold > lvlDebug {
+			return
+		}
 	}
 	b.writer.WriteLine(sev, msg.String())
 }
@@ -71,6 +74,31 @@ func ensureXrayStatsEnabled(raw []byte) []byte {
 	sys["statsInboundDownlink"] = true
 	sys["statsOutboundUplink"] = true
 	sys["statsOutboundDownlink"] = true
+
+	// Reclaim idle connections sooner on iOS so stalled flows do not retain
+	// HTTP/2 and TUN buffers for Xray's default 300s idle timeout.
+	levels, _ := policy["levels"].(map[string]any)
+	if levels == nil {
+		levels = map[string]any{}
+		policy["levels"] = levels
+	}
+	lvl0, _ := levels["0"].(map[string]any)
+	if lvl0 == nil {
+		lvl0 = map[string]any{}
+		levels["0"] = lvl0
+	}
+	if _, ok := lvl0["connIdle"]; !ok {
+		lvl0["connIdle"] = 60
+	}
+	if _, ok := lvl0["handshake"]; !ok {
+		lvl0["handshake"] = 15
+	}
+	if _, ok := lvl0["uplinkOnly"]; !ok {
+		lvl0["uplinkOnly"] = 1
+	}
+	if _, ok := lvl0["downlinkOnly"]; !ok {
+		lvl0["downlinkOnly"] = 1
+	}
 
 	// Raise runtime error log to info so dial failures and access logs reach
 	// xrayLogBridge, while user display threshold is enforced in coreLogWriter.
