@@ -82,12 +82,12 @@ class AppInternalsService {
       final mihomoVer = versions?['mihomo']?.toString();
       return [
         CoreInfo(
-          name: 'xray (KeqCore)',
+          name: 'xray',
           role: CoreRole.core,
           version: xrayVer,
         ),
         CoreInfo(
-          name: 'mihomo (KeqCore)',
+          name: 'mihomo',
           role: CoreRole.core,
           version: mihomoVer,
         ),

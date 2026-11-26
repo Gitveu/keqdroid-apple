@@ -66,7 +66,7 @@ class _ConnectionsLogsScreenState extends State<_ConnectionsLogsScreen>
                   setState(() {});
                 },
               ),
-            ] else if (Platform.isAndroid)
+            ] else if (Platform.isAndroid || Platform.isIOS)
               IconButton(
                 tooltip: l10n.appLogShareFile,
                 icon: const Icon(Icons.share_rounded),
