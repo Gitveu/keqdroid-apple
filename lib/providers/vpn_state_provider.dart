@@ -49,7 +49,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     platform: () => debugHostPlatform ?? HostPlatform.detect(),
     dialFailures: () => debugDialFailures != null
         ? debugDialFailures!()
-        : ((debugHostPlatform ?? HostPlatform.detect()).isAndroid
+        : ((debugHostPlatform ?? HostPlatform.detect()).isMobile
               ? VpnNativeBridge.dialFailures()
               : Future.value(CoreDialFailures.count)),
   );
@@ -723,7 +723,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
             status: VpnStatus.connecting,
             activeMode: TunnelSessionBuilder.resolveMode(
               currentSettings,
-              isAndroid: host.isAndroid,
+              isAndroid: host.isMobile,
             ),
           ),
         );
@@ -919,6 +919,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   }) async {
     final host = debugHostPlatform ?? HostPlatform.detect();
     final isAndroid = host.isAndroid;
+    final isMobile = host.isMobile;
     final desktop = host.isDesktop;
     final storage = ref.read(storageProvider);
     final profile = profileForServer(
@@ -943,7 +944,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     if (reuse != null && choice.backend != VpnBackend.mihomo) return null;
     // режим сохранённый: если автозапуск откатится в прокси, генератор без туннеля правил по процессам и так не напишет
     final appsRun = appRoutesRun(
-      TunnelSessionBuilder.resolveMode(stored, isAndroid: isAndroid),
+      TunnelSessionBuilder.resolveMode(stored, isAndroid: isMobile),
     );
     final routeServers = await _prepareRouteServers(
       routeServerOutbounds(
@@ -1008,12 +1009,10 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
     var connectionMode = TunnelSessionBuilder.resolveMode(
       settings,
-      isAndroid: isAndroid,
+      isAndroid: isMobile,
     );
 
-    if (!idleSnapshot &&
-        (isAndroid || Platform.isIOS) &&
-        connectionMode != ConnectionMode.proxy) {
+    if (!idleSnapshot && isMobile && connectionMode != ConnectionMode.proxy) {
       final permitted = await engine.requestVpnPermission();
       if (!permitted) throw const VpnPermissionDeniedException();
     }
@@ -1210,7 +1209,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final MihomoTunOptions? mihomoTun;
     if (!mihomoPicked) {
       mihomoTun = null;
-    } else if ((isAndroid || Platform.isIOS) && tunSession) {
+    } else if (isMobile && tunSession) {
       mihomoTun = MihomoTunOptions(
         fromFileDescriptor: true,
         // на Android и iOS без root работает только gvisor
@@ -1325,7 +1324,6 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       );
     }
 
-    final isMobile = isAndroid || Platform.isIOS;
     final appProcessName = isMobile
         ? ''
         : p.basename(Platform.resolvedExecutable);
