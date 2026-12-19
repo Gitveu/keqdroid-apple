@@ -375,7 +375,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     );
     ProviderSubscription<bool>? desktopTraySub;
     ProviderSubscription<bool>? desktopLifecycleSub;
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && !Platform.isIOS) {
       void syncDesktopForeground() {
         final next =
             ref.read(desktopWindowVisibleProvider) &&
@@ -723,7 +723,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
             status: VpnStatus.connecting,
             activeMode: TunnelSessionBuilder.resolveMode(
               currentSettings,
-              isAndroid: host.isMobile,
+              isAndroid: host.isAndroid,
+              isIOS: host.isIOS,
             ),
           ),
         );
@@ -944,7 +945,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     if (reuse != null && choice.backend != VpnBackend.mihomo) return null;
     // режим сохранённый: если автозапуск откатится в прокси, генератор без туннеля правил по процессам и так не напишет
     final appsRun = appRoutesRun(
-      TunnelSessionBuilder.resolveMode(stored, isAndroid: isMobile),
+      TunnelSessionBuilder.resolveMode(
+        stored,
+        isAndroid: isAndroid,
+        isIOS: host.isIOS,
+      ),
     );
     final routeServers = await _prepareRouteServers(
       routeServerOutbounds(
@@ -1009,7 +1014,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
     var connectionMode = TunnelSessionBuilder.resolveMode(
       settings,
-      isAndroid: isMobile,
+      isAndroid: isAndroid,
+      isIOS: host.isIOS,
     );
 
     if (!idleSnapshot && isMobile && connectionMode != ConnectionMode.proxy) {

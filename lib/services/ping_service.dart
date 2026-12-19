@@ -1186,7 +1186,7 @@ class PingService {
       settings: settings,
       core: core,
       outboundInterface: outboundInterface,
-      httpInbound: !Platform.isAndroid,
+      httpInbound: !Platform.isAndroid && !Platform.isIOS,
     );
     final built = slots.length >= 4
         ? await OffUiIsolate.run(

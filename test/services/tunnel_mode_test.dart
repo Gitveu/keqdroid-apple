@@ -46,6 +46,17 @@ void main() {
       );
     });
 
+    test('на iOS всегда используется режим TUN', () {
+      expect(
+        TunnelSessionBuilder.resolveMode(
+          proxy,
+          isAndroid: false,
+          isIOS: true,
+        ),
+        ConnectionMode.tun,
+      );
+    });
+
     test('незнакомое значение в настройках читается как VPN', () {
       expect(
         TunnelSessionBuilder.resolveMode(

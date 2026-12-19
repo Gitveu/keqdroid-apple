@@ -58,6 +58,11 @@ if [ ! -d "$APP_SRC/PlugIns/PacketTunnelExtension.appex" ]; then
   exit 1
 fi
 
+if [ ! -s "$APP_SRC/geo/geoip-lite.dat" ] || [ ! -s "$APP_SRC/geo/geosite.dat" ]; then
+  echo "Missing bundled geo assets inside $APP_SRC/geo/" >&2
+  exit 1
+fi
+
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/keqdroid-ipa.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 

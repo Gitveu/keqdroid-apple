@@ -30,6 +30,9 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   private var lastNetworkChanges: Int = 0
   private var lastPathSatisfied: Bool = true
   private var lastErrorMessage: String?
+  private var userInitiatedStop: Bool = false
+  private var awaitingDisconnectError: Bool = false
+  private var previousNeStatus: NEVPNStatus = .disconnected
   private var geoSyncInFlight: Bool = false
   private var statsQueryInFlight: Bool = false
   private var loggedStatsIpcFailure: Bool = false
@@ -344,6 +347,9 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     lastDialFailures = 0
     lastStatsTimestamp = 0
     lastErrorMessage = nil
+    userInitiatedStop = false
+    awaitingDisconnectError = false
+    SharedContainer.writeLastError(nil)
     loggedStatsIpcFailure = false
     localUtunCounter.reset()
 
@@ -404,6 +410,10 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   }
 
   private func stopVpn(result: @escaping FlutterResult) {
+    userInitiatedStop = true
+    awaitingDisconnectError = false
+    lastErrorMessage = nil
+    SharedContainer.writeLastError(nil)
     activeManager?.connection.stopVPNTunnel()
     resetStatsState()
     emitCurrentStatus()
@@ -473,10 +483,38 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         return
       }
       let status = self.activeManager?.connection.status ?? .disconnected
+      let wasActive = self.previousNeStatus == .connecting
+        || self.previousNeStatus == .reasserting
+        || self.previousNeStatus == .connected
+        || self.previousNeStatus == .disconnecting
+      self.previousNeStatus = status
+
       if status == .disconnected || status == .invalid {
         self.resetStatsState()
-        self.emitCurrentStatus()
+        if self.userInitiatedStop || !wasActive {
+          self.userInitiatedStop = false
+          self.awaitingDisconnectError = false
+          self.emitCurrentStatus()
+        } else {
+          self.awaitingDisconnectError = true
+          self.resolveDisconnectError { [weak self] errMsg in
+            guard let self = self else { return }
+            self.awaitingDisconnectError = false
+            let current = self.activeManager?.connection.status ?? .disconnected
+            if current == .disconnected || current == .invalid {
+              if let errMsg = errMsg, !errMsg.isEmpty {
+                self.lastErrorMessage = errMsg
+                SharedContainer.appendNativeLog("App: tunnel disconnected with error: \(errMsg)")
+              }
+              self.emitCurrentStatus()
+            }
+          }
+        }
       } else if status == .connected {
+        self.userInitiatedStop = false
+        self.awaitingDisconnectError = false
+        self.lastErrorMessage = nil
+        SharedContainer.writeLastError(nil)
         self.startStatsTimer()
         self.queryExtensionStatsIfConnected { [weak self] in
           self?.emitCurrentStatus()
@@ -485,6 +523,28 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       } else {
         self.emitCurrentStatus()
       }
+    }
+  }
+
+  private func resolveDisconnectError(completion: @escaping (String?) -> Void) {
+    let finish: (String?) -> Void = { msg in
+      let resolved = (msg?.isEmpty == false) ? msg : SharedContainer.readLastError()
+      if Thread.isMainThread {
+        completion(resolved)
+      } else {
+        DispatchQueue.main.async { completion(resolved) }
+      }
+    }
+    if #available(iOS 16.0, *), let conn = activeManager?.connection {
+      conn.fetchLastDisconnectError { error in
+        if let nsErr = error as NSError? {
+          finish(nsErr.localizedDescription)
+        } else {
+          finish(nil)
+        }
+      }
+    } else {
+      finish(nil)
     }
   }
 
@@ -625,8 +685,13 @@ final class IosVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
       map["durationSeconds"] = max(0, Int((nowMs - startTimeMs) / 1000))
     }
-    if let err = lastErrorMessage, !err.isEmpty, neStatus == .disconnected {
-      map["error"] = err
+    if neStatus == .disconnected || neStatus == .invalid {
+      if awaitingDisconnectError {
+        map["status"] = "CONNECTING"
+      } else if let err = lastErrorMessage, !err.isEmpty {
+        map["status"] = "ERROR"
+        map["error"] = err
+      }
     }
     return map
   }

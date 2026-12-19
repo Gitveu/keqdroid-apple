@@ -302,6 +302,7 @@
 				97C146EA1CF9000F007C117D /* Sources */,
 				97C146EB1CF9000F007C117D /* Frameworks */,
 				97C146EC1CF9000F007C117D /* Resources */,
+				A7E3F1C94B208D6E51A40B12 /* Bundle Geo Assets */,
 				D0E92272439FC16FC8F5A087 /* Embed Foundation Extensions */,
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
@@ -483,6 +484,24 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" build";
+		};
+		A7E3F1C94B208D6E51A40B12 /* Bundle Geo Assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${SRCROOT}/../assets/geo/geoip-lite.dat",
+				"${SRCROOT}/../assets/bin/windows/geosite.dat",
+			);
+			name = "Bundle Geo Assets";
+			outputPaths = (
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/geo/geoip-lite.dat",
+				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/geo/geosite.dat",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nGEO_OUT=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/geo\"\nmkdir -p \"$GEO_OUT\"\ncp -f \"${SRCROOT}/../assets/geo/geoip-lite.dat\" \"$GEO_OUT/geoip-lite.dat\"\ncp -f \"${SRCROOT}/../assets/bin/windows/geosite.dat\" \"$GEO_OUT/geosite.dat\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

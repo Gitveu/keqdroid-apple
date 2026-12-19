@@ -30,6 +30,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // Ensure bundled geoip-lite.dat and geosite.dat exist in our sandbox even
     // when signed with a wildcard certificate that lacks an App Group.
+    SharedContainer.writeLastError(nil)
     SharedContainer.ensureBundledGeoAssets()
 
     let proto = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
@@ -53,6 +54,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       do {
         try inlineConfig.write(to: configURL, atomically: true, encoding: .utf8)
       } catch {
+        SharedContainer.writeLastError(error.localizedDescription)
         SharedContainer.appendNativeLog("PacketTunnel: failed to write config: \(error)")
         completionHandler(error)
         return
@@ -65,6 +67,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         code: 1001,
         userInfo: [NSLocalizedDescriptionKey: "Missing tunnel config at \(configURL.path)"]
       )
+      SharedContainer.writeLastError(err.localizedDescription)
       SharedContainer.appendNativeLog("PacketTunnel: \(err.localizedDescription)")
       completionHandler(err)
       return
@@ -78,6 +81,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     setTunnelNetworkSettings(settings) { [weak self] error in
       guard let self = self else { return }
       if let error = error {
+        SharedContainer.writeLastError(error.localizedDescription)
         SharedContainer.appendNativeLog("PacketTunnel: setTunnelNetworkSettings failed: \(error)")
         completionHandler(error)
         return
@@ -89,6 +93,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
           code: 1002,
           userInfo: [NSLocalizedDescriptionKey: "Could not locate utun file descriptor"]
         )
+        SharedContainer.writeLastError(err.localizedDescription)
         SharedContainer.appendNativeLog("PacketTunnel: \(err.localizedDescription)")
         completionHandler(err)
         return
@@ -103,6 +108,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       _ = self.utunCounter.sample(interfaceName: self.activeUtunName)
 
       if let startErr = self.launchCore(engine: engine, configPath: configURL.path, logLevel: logLevel, tunFd: tunFd) {
+        SharedContainer.writeLastError(startErr.localizedDescription)
         completionHandler(startErr)
         return
       }

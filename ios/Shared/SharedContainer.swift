@@ -99,6 +99,29 @@ enum SharedContainer {
     containerURL.appendingPathComponent("session_meta.json")
   }
 
+  static var lastErrorURL: URL {
+    containerURL.appendingPathComponent("last_error.txt")
+  }
+
+  static func writeLastError(_ message: String?) {
+    let fm = FileManager.default
+    guard let message = message, !message.isEmpty else {
+      try? fm.removeItem(at: lastErrorURL)
+      return
+    }
+    try? message.data(using: .utf8)?.write(to: lastErrorURL, options: .atomic)
+  }
+
+  static func readLastError() -> String? {
+    guard let data = try? Data(contentsOf: lastErrorURL),
+          let text = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+          !text.isEmpty else {
+      return nil
+    }
+    return text
+  }
+
   static func configURL(for engine: String) -> URL {
     let name = engine.lowercased() == "mihomo" ? "mihomo_config.yaml" : "xray_config.json"
     return containerURL.appendingPathComponent(name)
@@ -108,34 +131,58 @@ enum SharedContainer {
     (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
   }
 
-  /// Copies bundled `geoip-lite.dat` and `geosite.dat` from `Runner.app`'s
-  /// `flutter_assets` into `containerURL`. Works in both `Runner` and
-  /// `PacketTunnelExtension` even without an App Group, while never overwriting
-  /// a larger user-downloaded full `geoip.dat`.
+  /// Copies bundled `geoip-lite.dat` and `geosite.dat` from `Runner.app` into
+  /// `containerURL`. Works in both `Runner` and `PacketTunnelExtension` even
+  /// without an App Group, while never overwriting a larger user-downloaded
+  /// full `geoip.dat`.
   static func ensureBundledGeoAssets() {
     let fm = FileManager.default
+    let bundleGeo = mainAppBundleURL.appendingPathComponent("geo", isDirectory: true)
     let flutterAssets = mainAppBundleURL
       .appendingPathComponent("Frameworks", isDirectory: true)
       .appendingPathComponent("App.framework", isDirectory: true)
       .appendingPathComponent("flutter_assets", isDirectory: true)
 
-    let mapping: [(rel: String, dst: URL)] = [
-      ("assets/geo/geoip-lite.dat", geoipURL),
-      ("assets/bin/windows/geosite.dat", geositeURL),
+    let items: [(name: String, candidates: [URL], dst: URL, keepLarger: Bool)] = [
+      (
+        "geoip.dat",
+        [
+          bundleGeo.appendingPathComponent("geoip-lite.dat"),
+          flutterAssets.appendingPathComponent("assets/geo/geoip-lite.dat"),
+        ],
+        geoipURL,
+        true
+      ),
+      (
+        "geosite.dat",
+        [
+          bundleGeo.appendingPathComponent("geosite.dat"),
+          flutterAssets.appendingPathComponent("assets/bin/windows/geosite.dat"),
+        ],
+        geositeURL,
+        false
+      ),
     ]
 
-    for item in mapping {
-      let srcURL = flutterAssets.appendingPathComponent(item.rel)
-      guard fm.fileExists(atPath: srcURL.path) else { continue }
+    for item in items {
+      guard let srcURL = item.candidates.first(where: { fm.fileExists(atPath: $0.path) }) else {
+        appendNativeLog("SharedContainer: bundled \(item.name) missing from app bundle")
+        continue
+      }
       let srcSize = fileSize(at: srcURL)
+      guard srcSize > 0 else { continue }
       let dstSize = fileSize(at: item.dst)
       if fm.fileExists(atPath: item.dst.path) {
-        if dstSize >= srcSize && dstSize > 0 {
+        if item.keepLarger ? (dstSize >= srcSize && dstSize > 0) : (dstSize == srcSize) {
           continue
         }
         try? fm.removeItem(at: item.dst)
       }
-      try? fm.copyItem(at: srcURL, to: item.dst)
+      do {
+        try fm.copyItem(at: srcURL, to: item.dst)
+      } catch {
+        appendNativeLog("SharedContainer: failed to copy \(item.name): \(error)")
+      }
     }
   }
 
